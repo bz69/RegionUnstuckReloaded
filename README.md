@@ -3,13 +3,16 @@
 Teleports players who are stuck inside WorldGuard regions to a safe location outside the region.
 
 ## Commands
-* `/regionunstuckreloaded unstuck` — use unstuck
+* `/regionunstuck unstuck` — use unstuck
 * `/stuck` — alias for unstuck
-* `/regionunstuckreloaded reload` — reload config
+* `/regionunstuck reload` — reload config
+* `/regionunstuck exclude add <world> <region>` — add excluded region
+* `/regionunstuck exclude remove <world> <region>` — remove excluded region
 
 ## Permissions
 * `regionunstuck.command` — use unstuck
 * `regionunstuck.reload` — reload config
+* `regionunstuck.exclude` — manage excluded regions
 * `regionunstuck.nocooldown` — bypass cooldown set after teleport
 * `regionunstuck.nodelay` — instant teleport without delay
 * `regionunstuck.*` — full access
@@ -22,7 +25,7 @@ Teleports players who are stuck inside WorldGuard regions to a safe location out
 1. Install WorldGuard and WorldEdit.
 2. Put the plugin jar into `plugins/`.
 3. Restart the server and edit `config.yml`.
-4. Use `/regionunstuckreloaded reload` after changes.
+4. Use `/regionunstuck reload` after changes.
 
 ## Build
 `./gradlew build`

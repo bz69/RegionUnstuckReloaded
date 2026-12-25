@@ -13,36 +13,70 @@ import org.bukkit.block.Block;
 import org.bukkit.entity.Player;
 import org.bukkit.Material;
 
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
 public class SafeLocationFinder {
 
     private final RegionUnstuckReloaded plugin;
+    private Set<Material> blockedMaterials = new HashSet<>();
 
     /** Creates finder instance. */
     public SafeLocationFinder(RegionUnstuckReloaded plugin) {
         this.plugin = plugin;
+        reloadBlockedMaterials();
+    }
+
+    private void reloadBlockedMaterials() {
+        blockedMaterials.clear();
+        List<String> raw = plugin.getConfig().getStringList("teleport.blocked-materials");
+        for (String name : raw) {
+            if (name == null || name.isBlank()) {
+                continue;
+            }
+            Material mat = Material.matchMaterial(name.trim().toUpperCase(Locale.ROOT));
+            if (mat != null) {
+                blockedMaterials.add(mat);
+            }
+        }
     }
 
     /** Finds a safe location outside a foreign region. */
     public Location findSafeLocation(Player player) throws Exception {
+        List<Location> bases = buildSearchBases(player);
+        for (Location base : bases) {
+            Location found = findSafeAtBase(base);
+            if (found != null) {
+                return found;
+            }
+        }
+        throw new Exception("No safe location found for teleport");
+    }
+
+    /** Builds ordered base positions to check. */
+    public List<Location> buildSearchBases(Player player) throws Exception {
         Location playerLoc = player.getLocation();
         ProtectedRegion foreignRegion = getForeignRegion(player);
-
         if (foreignRegion == null) {
             throw new Exception("Player is not in a foreign region");
         }
 
-        Location baseLocation = getClosestLocationOutsideRegion(foreignRegion, playerLoc);
-        Location first = trySafeAtBase(baseLocation);
-        if (first != null) {
-            return first;
-        }
+        List<Location> bases = new ArrayList<>();
+        bases.add(getClosestLocationOutsideRegion(foreignRegion, playerLoc));
+        bases.addAll(getRingBases(foreignRegion, playerLoc.getWorld()));
+        return bases;
+    }
 
-        Location around = findSafeAroundRegion(foreignRegion, playerLoc);
-        if (around != null) {
-            return around;
+    /** Checks a single base position. */
+    public Location findSafeAtBase(Location base) {
+        try {
+            return getTopBlockLocation(base);
+        } catch (Exception ignored) {
+            return null;
         }
-
-        throw new Exception("No safe location found for teleport");
     }
 
     /** Returns a foreign region at player location or null. */
@@ -77,26 +111,6 @@ public class SafeLocationFinder {
             newLoc.setZ(playerLoc.getBlockZ());
         } else {
             newLoc.setZ(dz < 0 ? min.getBlockZ() - 1 : max.getBlockZ() + 1);
-            newLoc.setX(playerLoc.getBlockX());
-        }
-
-        return newLoc;
-    }
-
-    private Location getOppositeLocationOutsideRegion(ProtectedRegion region, Location playerLoc) {
-        Location newLoc = playerLoc.clone();
-        BlockVector3 min = region.getMinimumPoint();
-        BlockVector3 max = region.getMaximumPoint();
-
-        int[] dir = getExitDirection(region, playerLoc);
-        int dx = dir[0];
-        int dz = dir[1];
-
-        if (dx != 0) {
-            newLoc.setX(dx < 0 ? max.getBlockX() + 1 : min.getBlockX() - 1);
-            newLoc.setZ(playerLoc.getBlockZ());
-        } else {
-            newLoc.setZ(dz < 0 ? max.getBlockZ() + 1 : min.getBlockZ() - 1);
             newLoc.setX(playerLoc.getBlockX());
         }
 
@@ -173,16 +187,11 @@ public class SafeLocationFinder {
         if (block.isLiquid()) {
             return false;
         }
-        return block.isPassable();
+        return block.isPassable() && !isDangerousBlock(block.getType());
     }
 
     private boolean isDangerousBlock(Material type) {
-        return type == Material.LAVA ||
-               type == Material.FIRE ||
-               type == Material.SOUL_FIRE ||
-               type == Material.MAGMA_BLOCK ||
-               type == Material.CAMPFIRE ||
-               type == Material.SOUL_CAMPFIRE;
+        return blockedMaterials.contains(type);
     }
 
     private Location trySafeAtBase(Location base) throws Exception {
@@ -194,30 +203,52 @@ public class SafeLocationFinder {
     }
 
     private Location findSafeAroundRegion(ProtectedRegion region, Location playerLoc) throws Exception {
+        List<Location> ringBases = getRingBases(region, playerLoc.getWorld());
+        for (Location base : ringBases) {
+            Location top = findSafeAtBase(base);
+            if (top != null) {
+                return top;
+            }
+        }
+        return null;
+    }
+
+    private List<Location> getRingBases(ProtectedRegion region, World world) {
+        if (world == null) {
+            return java.util.Collections.emptyList();
+        }
+
         BlockVector3 min = region.getMinimumPoint();
         BlockVector3 max = region.getMaximumPoint();
-        World world = playerLoc.getWorld();
-        if (world == null) {
-            return null;
-        }
 
         int minX = min.getBlockX() - 1;
         int maxX = max.getBlockX() + 1;
         int minZ = min.getBlockZ() - 1;
         int maxZ = max.getBlockZ() + 1;
 
-        for (int x = minX; x <= maxX; x++) {
-            for (int z = minZ; z <= maxZ; z++) {
-                if (x != minX && x != maxX && z != minZ && z != maxZ) {
-                    continue;
-                }
-                Location base = new Location(world, x, playerLoc.getY(), z);
-                Location top = trySafeAtBase(base);
-                if (top != null) {
-                    return top;
-                }
+        int width = (maxX - minX) + 1;
+        int depth = (maxZ - minZ) + 1;
+        int perimeter = Math.max(1, 2 * (width + depth) - 4);
+
+        int maxChecks = 64;
+        int step = Math.max(1, perimeter / maxChecks);
+
+        List<Location> bases = new ArrayList<>();
+
+        for (int x = minX; x <= maxX; x += step) {
+            bases.add(new Location(world, x, 0, minZ));
+            if (maxZ != minZ) {
+                bases.add(new Location(world, x, 0, maxZ));
             }
         }
-        return null;
+
+        for (int z = minZ + step; z <= maxZ - step; z += step) {
+            bases.add(new Location(world, minX, 0, z));
+            if (maxX != minX) {
+                bases.add(new Location(world, maxX, 0, z));
+            }
+        }
+
+        return bases;
     }
 }

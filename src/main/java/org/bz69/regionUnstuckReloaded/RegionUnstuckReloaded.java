@@ -5,8 +5,12 @@ import org.bukkit.ChatColor;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandMap;
 import org.bukkit.command.CommandSender;
+import org.bukkit.configuration.file.FileConfiguration;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.java.JavaPlugin;
 
+import java.io.File;
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.util.HashSet;
 import java.util.List;
@@ -18,14 +22,20 @@ public final class RegionUnstuckReloaded extends JavaPlugin {
 
     private UnstuckCommand unstuckCommand;
     private final Set<String> registeredAliases = new HashSet<>();
+    private File exclusionsFile;
+    private FileConfiguration exclusionsConfig;
 
     /** Initializes plugin and registers commands/listeners. */
     @Override
     public void onEnable() {
         saveDefaultConfig();
 
+        loadExclusions();
+
         unstuckCommand = new UnstuckCommand(this);
-        getCommand("regionunstuckreloaded").setExecutor(new ReloadCommand(this, unstuckCommand));
+        ReloadCommand commandHandler = new ReloadCommand(this, unstuckCommand);
+        getCommand("regionunstuck").setExecutor(commandHandler);
+        getCommand("regionunstuck").setTabCompleter(commandHandler);
 
         getServer().getPluginManager().registerEvents(new PlayerMoveListener(this), this);
 
@@ -64,7 +74,7 @@ public final class RegionUnstuckReloaded extends JavaPlugin {
                 continue;
             }
             String alias = rawAlias.trim().toLowerCase(Locale.ROOT);
-            if (alias.isEmpty() || alias.equals("regionunstuckreloaded")) {
+            if (alias.isEmpty() || alias.equals("regionunstuck")) {
                 continue;
             }
             if (commandMap.getCommand(alias) != null) {
@@ -142,6 +152,70 @@ public final class RegionUnstuckReloaded extends JavaPlugin {
         }
     }
 
+    public void reloadExclusions() {
+        loadExclusions();
+    }
+
+    public boolean isRegionExcluded(String worldName, String regionId) {
+        if (worldName == null || regionId == null) {
+            return false;
+        }
+        String path = "worlds." + worldName + ".regions";
+        List<String> regions = exclusionsConfig.getStringList(path);
+        return regions.stream().anyMatch(r -> r.equalsIgnoreCase(regionId));
+    }
+
+    public boolean addExcludedRegion(String worldName, String regionId) {
+        String path = "worlds." + worldName + ".regions";
+        List<String> regions = exclusionsConfig.getStringList(path);
+        for (String existing : regions) {
+            if (existing.equalsIgnoreCase(regionId)) {
+                return false;
+            }
+        }
+        regions.add(regionId);
+        exclusionsConfig.set(path, regions);
+        saveExclusions();
+        return true;
+    }
+
+    public boolean removeExcludedRegion(String worldName, String regionId) {
+        String path = "worlds." + worldName + ".regions";
+        List<String> regions = exclusionsConfig.getStringList(path);
+        boolean removed = regions.removeIf(r -> r.equalsIgnoreCase(regionId));
+        if (!removed) {
+            return false;
+        }
+        exclusionsConfig.set(path, regions);
+        saveExclusions();
+        return true;
+    }
+
+    public List<String> getExcludedRegions(String worldName) {
+        String path = "worlds." + worldName + ".regions";
+        return exclusionsConfig.getStringList(path);
+    }
+
+    private void loadExclusions() {
+        if (exclusionsFile == null) {
+            exclusionsFile = new File(getDataFolder(), "exclusions.yml");
+        }
+        if (!exclusionsFile.exists()) {
+            saveResource("exclusions.yml", false);
+        }
+        exclusionsConfig = YamlConfiguration.loadConfiguration(exclusionsFile);
+    }
+
+    private void saveExclusions() {
+        try {
+            exclusionsConfig.save(exclusionsFile);
+        } catch (IOException e) {
+            if (isDebugEnabled()) {
+                getLogger().warning("Failed to save exclusions.yml: " + e.getMessage());
+            }
+        }
+    }
+
     private static final class AliasForwardCommand extends Command {
 
         private final RegionUnstuckReloaded plugin;
@@ -151,14 +225,14 @@ public final class RegionUnstuckReloaded extends JavaPlugin {
             super(name);
             this.plugin = plugin;
             this.executor = executor;
-            setDescription("Alias for /regionunstuckreloaded unstuck");
+            setDescription("Alias for /regionunstuck unstuck");
             setUsage("/" + name);
         }
 
         /** Forwards alias execution to main command handler. */
         @Override
         public boolean execute(CommandSender sender, String label, String[] args) {
-            return executor.onCommand(sender, plugin.getCommand("regionunstuckreloaded"), label, args);
+            return executor.onCommand(sender, plugin.getCommand("regionunstuck"), label, args);
         }
     }
 }

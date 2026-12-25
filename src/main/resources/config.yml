@@ -1,12 +1,18 @@
 settings:
   # Teleport delay in seconds before moving the player
   teleport-delay: 5
+  # Show countdown messages only for the last N seconds
+  countdown-seconds: 4
   # Cooldown in seconds between command uses (0 disables)
-  cooldown-seconds: 0
+  cooldown-seconds: 5
   # Cancel teleport if player moves during countdown
   teleport-cancel-on-move: true
   # Enable debug logging in console
   debug: false
+
+  # Warning: change only if you know what you are doing
+  search-timeout-ms: 1500
+  search-checks-per-tick: 8
 
 command:
   # Command aliases (line-by-line)
@@ -14,8 +20,17 @@ command:
     - stuck
 
 teleport:
+  # Sound played when teleport succeeds (Bukkit Sound enum)
   sound:
     name: "ENTITY_ENDERMAN_TELEPORT"
+  # Blocks in this list are forbidden as a teleport destination. Use Bukkit material names.
+  blocked-materials:
+    - LAVA
+    - FIRE
+    - SOUL_FIRE
+    - MAGMA_BLOCK
+    - CAMPFIRE
+    - SOUL_CAMPFIRE
 
 messages:
   prefix: "&8[&6RegionUnstuck&8]&r "
@@ -29,5 +44,12 @@ messages:
   teleport-impossible: "&cTeleport is impossible! No safe location found."
   no-permission: "&cNo permission."
   config-reloaded: "&aConfiguration reloaded."
-  usage-reload: "&cUsage: /regionunstuckreloaded <unstuck|reload>"
+  usage-reload: "&cUsage: /regionunstuck <unstuck|reload|exclude>"
   cooldown: "&cYou must wait %seconds%s before using this again."
+  exclude-added: "&aRegion excluded."
+  exclude-already: "&eRegion is already excluded."
+  exclude-not-found: "&eRegion is not excluded."
+  exclude-removed: "&aRegion removed from exclusions."
+  exclude-world-not-found: "&cWorld not found."
+  exclude-blocked: "&eTeleport is disabled for this region."
+  usage-exclude: "&cUsage: /regionunstuck exclude <add|remove> <world> <region>"

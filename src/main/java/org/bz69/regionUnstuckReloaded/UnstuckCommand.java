@@ -16,6 +16,7 @@ import com.sk89q.worldguard.protection.regions.RegionContainer;
 import com.sk89q.worldguard.protection.regions.RegionQuery;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -33,7 +34,7 @@ public class UnstuckCommand implements CommandExecutor {
         this.locationFinder = new SafeLocationFinder(plugin);
     }
 
-    /** Starts unstuck flow via /regionunstuckreloaded unstuck. */
+    /** Starts unstuck flow via /regionunstuck unstuck. */
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         if (!(sender instanceof Player)) {
@@ -79,8 +80,15 @@ public class UnstuckCommand implements CommandExecutor {
             return true;
         }
 
+        if (isInExcludedRegion(player)) {
+            player.sendMessage(plugin.formatMessage(
+                plugin.getConfig().getString("messages.exclude-blocked", "§eTeleport is disabled for this region.")
+            ));
+            return true;
+        }
+
         if (hasBypassTeleportDelay(player)) {
-            executeTeleportNow(player);
+            startAsyncSearchTeleport(player);
             return true;
         }
 
@@ -109,19 +117,40 @@ public class UnstuckCommand implements CommandExecutor {
         return true;
     }
 
+    /** Checks if player is inside an excluded region. */
+    private boolean isInExcludedRegion(Player player) {
+        Location loc = player.getLocation();
+        RegionContainer container = WorldGuard.getInstance().getPlatform().getRegionContainer();
+        RegionQuery query = container.createQuery();
+        ApplicableRegionSet regions = query.getApplicableRegions(BukkitAdapter.adapt(loc));
+
+        if (regions.size() == 0) {
+            return false;
+        }
+
+        String worldName = player.getWorld().getName();
+        for (ProtectedRegion region : regions) {
+            if (plugin.isRegionExcluded(worldName, region.getId())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Starts delayed teleport with movement cancellation. */
     private void startTeleportCountdown(Player player) {
-        int countdown = plugin.getConfig().getInt("settings.teleport-delay", 5);
+        int delaySeconds = plugin.getConfig().getInt("settings.teleport-delay", 5);
+        int countdownShowFrom = plugin.getConfig().getInt("settings.countdown-seconds", 3);
         Location startLocation = player.getLocation().clone();
 
         teleportingPlayers.put(player.getUniqueId(), startLocation);
 
         String startMessage = plugin.getConfig().getString("messages.teleport-start", "§eTeleport will start in %seconds% seconds. Don't move!")
-            .replace("%seconds%", String.valueOf(countdown));
+            .replace("%seconds%", String.valueOf(delaySeconds));
         player.sendMessage(plugin.formatMessage(startMessage));
 
         BukkitRunnable task = new BukkitRunnable() {
-            int timeLeft = countdown;
+            int timeLeft = delaySeconds;
 
             @Override
             public void run() {
@@ -131,35 +160,13 @@ public class UnstuckCommand implements CommandExecutor {
                 }
 
                 if (timeLeft <= 0) {
-                    try {
-                        Location destination = locationFinder.findSafeLocation(player);
-                        destination.setYaw(player.getLocation().getYaw());
-                        destination.setPitch(player.getLocation().getPitch());
-                        player.teleport(destination);
-                        player.getWorld().playSound(destination, getTeleportSound(), 1.0f, 1.0f);
-
-                        int cooldownSeconds = plugin.getConfig().getInt("settings.cooldown-seconds", 0);
-                        if (cooldownSeconds > 0 && !hasBypassCooldownSet(player)) {
-                            cooldowns.put(player.getUniqueId(), System.currentTimeMillis() + (cooldownSeconds * 1000L));
-                        }
-
-                        String successMessage = plugin.getConfig().getString("messages.teleport-success", "§aYou were teleported outside the region!");
-                        player.sendMessage(plugin.formatMessage(successMessage));
-                    } catch (Exception e) {
-                        String errorMessage = plugin.getConfig().getString("messages.teleport-impossible", "§cTeleport is impossible!");
-                        player.sendMessage(plugin.formatMessage(errorMessage));
-                        if (plugin.isDebugEnabled()) {
-                            plugin.getLogger().warning("Failed to teleport player " + player.getName() + ": " + e.getMessage());
-                        }
-                    }
-
-                    teleportingPlayers.remove(player.getUniqueId());
                     taskIds.remove(player.getUniqueId());
                     cancel();
+                    startAsyncSearchTeleport(player);
                     return;
                 }
 
-                if (timeLeft <= 3) {
+                if (timeLeft <= Math.max(0, countdownShowFrom)) {
                     String countdownMessage = plugin.getConfig().getString("messages.teleport-countdown", "§e%seconds%...")
                         .replace("%seconds%", String.valueOf(timeLeft));
                     player.sendMessage(plugin.formatMessage(countdownMessage));
@@ -171,6 +178,91 @@ public class UnstuckCommand implements CommandExecutor {
 
         int taskId = task.runTaskTimer(plugin, 0L, 20L).getTaskId();
         taskIds.put(player.getUniqueId(), taskId);
+    }
+
+    private void startAsyncSearchTeleport(Player player) {
+        UUID playerId = player.getUniqueId();
+        teleportingPlayers.putIfAbsent(playerId, player.getLocation().clone());
+
+        List<Location> bases;
+        try {
+            bases = locationFinder.buildSearchBases(player);
+        } catch (Exception e) {
+            sendTeleportFailed(player, e);
+            teleportingPlayers.remove(playerId);
+            return;
+        }
+
+        int checksPerTick = Math.max(1, plugin.getConfig().getInt("settings.search-checks-per-tick", 8));
+        long timeoutMs = Math.max(200L, plugin.getConfig().getLong("settings.search-timeout-ms", 1500L));
+        long startTime = System.currentTimeMillis();
+
+        BukkitRunnable task = new BukkitRunnable() {
+            int index = 0;
+
+            @Override
+            public void run() {
+                if (!player.isOnline()) {
+                    cancelTeleport(playerId);
+                    return;
+                }
+                if (!teleportingPlayers.containsKey(playerId)) {
+                    cancel();
+                    return;
+                }
+                if (System.currentTimeMillis() - startTime >= timeoutMs) {
+                    sendTeleportFailed(player, null);
+                    teleportingPlayers.remove(playerId);
+                    taskIds.remove(playerId);
+                    cancel();
+                    return;
+                }
+
+                for (int i = 0; i < checksPerTick && index < bases.size(); i++, index++) {
+                    Location found = locationFinder.findSafeAtBase(bases.get(index));
+                    if (found != null) {
+                        completeTeleport(player, found);
+                        teleportingPlayers.remove(playerId);
+                        taskIds.remove(playerId);
+                        cancel();
+                        return;
+                    }
+                }
+
+                if (index >= bases.size()) {
+                    sendTeleportFailed(player, null);
+                    teleportingPlayers.remove(playerId);
+                    taskIds.remove(playerId);
+                    cancel();
+                }
+            }
+        };
+
+        int taskId = task.runTaskTimer(plugin, 0L, 1L).getTaskId();
+        taskIds.put(playerId, taskId);
+    }
+
+    private void completeTeleport(Player player, Location destination) {
+        destination.setYaw(player.getLocation().getYaw());
+        destination.setPitch(player.getLocation().getPitch());
+        player.teleport(destination);
+        player.getWorld().playSound(destination, getTeleportSound(), 1.0f, 1.0f);
+
+        int cooldownSeconds = plugin.getConfig().getInt("settings.cooldown-seconds", 0);
+        if (cooldownSeconds > 0 && !hasBypassCooldownSet(player)) {
+            cooldowns.put(player.getUniqueId(), System.currentTimeMillis() + (cooldownSeconds * 1000L));
+        }
+
+        String successMessage = plugin.getConfig().getString("messages.teleport-success", "§aYou were teleported outside the region!");
+        player.sendMessage(plugin.formatMessage(successMessage));
+    }
+
+    private void sendTeleportFailed(Player player, Exception e) {
+        String errorMessage = plugin.getConfig().getString("messages.teleport-impossible", "§cTeleport is impossible!");
+        player.sendMessage(plugin.formatMessage(errorMessage));
+        if (plugin.isDebugEnabled() && e != null) {
+            plugin.getLogger().warning("Failed to teleport player " + player.getName() + ": " + e.getMessage());
+        }
     }
 
     /** Cancels active teleport task for a player. */
@@ -211,26 +303,6 @@ public class UnstuckCommand implements CommandExecutor {
     }
 
     private void executeTeleportNow(Player player) {
-        try {
-            Location destination = locationFinder.findSafeLocation(player);
-            destination.setYaw(player.getLocation().getYaw());
-            destination.setPitch(player.getLocation().getPitch());
-            player.teleport(destination);
-            player.getWorld().playSound(destination, getTeleportSound(), 1.0f, 1.0f);
-
-            int cooldownSeconds = plugin.getConfig().getInt("settings.cooldown-seconds", 0);
-            if (cooldownSeconds > 0 && !hasBypassCooldownSet(player)) {
-                cooldowns.put(player.getUniqueId(), System.currentTimeMillis() + (cooldownSeconds * 1000L));
-            }
-
-            String successMessage = plugin.getConfig().getString("messages.teleport-success", "§aYou were teleported outside the region!");
-            player.sendMessage(plugin.formatMessage(successMessage));
-        } catch (Exception e) {
-            String errorMessage = plugin.getConfig().getString("messages.teleport-impossible", "§cTeleport is impossible!");
-            player.sendMessage(plugin.formatMessage(errorMessage));
-            if (plugin.isDebugEnabled()) {
-                plugin.getLogger().warning("Failed to teleport player " + player.getName() + ": " + e.getMessage());
-            }
-        }
+        startAsyncSearchTeleport(player);
     }
 }

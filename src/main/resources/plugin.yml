@@ -4,12 +4,12 @@ main: org.bz69.regionUnstuckReloaded.RegionUnstuckReloaded
 api-version: '1.20'
 depend: [WorldGuard]
 commands:
-  regionunstuckreloaded:
+  regionunstuck:
     description: Teleport stuck WorldGuard region players outside the region
-    usage: /regionunstuckreloaded <unstuck|reload>
+    usage: /regionunstuck <unstuck|reload|exclude>
 permissions:
   regionunstuck.command:
-    description: Allows using /regionunstuckreloaded unstuck
+    description: Allows using /regionunstuck unstuck
     default: true
   regionunstuck.reload:
     description: Allows reloading the configuration
@@ -20,6 +20,9 @@ permissions:
   regionunstuck.nodelay:
     description: Teleport instantly without delay
     default: op
+  regionunstuck.exclude:
+    description: Allows managing excluded regions
+    default: op
   regionunstuck.*:
     description: Full access to all commands
     default: op
@@ -28,3 +31,4 @@ permissions:
       regionunstuck.reload: true
       regionunstuck.nocooldown: true
       regionunstuck.nodelay: true
+      regionunstuck.exclude: true
